@@ -27,4 +27,13 @@ async def async_get_config_entry_diagnostics(
         "yesterday_kwh": data.get("yesterday"),
         "yesterday_complete": data.get("yesterday_complete"),
         "has_login_token": coordinator.client.has_token,
+        # How often the stored password is used, and how long the OmaNRG web session
+        # cookie lives (names and lifetimes only, never values).
+        "password_logins": coordinator.client.password_logins,
+        "session_renewals": coordinator.client.session_renewals,
+        "last_password_login": (
+            coordinator.client.last_password_login.isoformat()
+            if coordinator.client.last_password_login else None
+        ),
+        "session_cookies": coordinator.client.session_cookies,
     }

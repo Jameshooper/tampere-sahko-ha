@@ -61,29 +61,55 @@ class AuthError(Exception):
     """Token rejected."""
 
 
+class InvalidCredentials(AuthError):
+    """Email or password rejected: retrying won't help."""
+
+
+class SessionExpired(Exception):
+    """The OmaNRG web session (cookie) is no longer valid."""
+
+
 class ApiError(Exception):
     """Request failed."""
+
+
+def _cookie_info(morsel) -> dict[str, Any]:
+    """Lifetime attributes of a cookie, never its value."""
+    return {
+        "expires": morsel["expires"] or None,
+        "max_age": morsel["max-age"] or None,
+        "httponly": bool(morsel["httponly"]),
+    }
 
 
 class OmaNrgClient:
     def __init__(self, session: ClientSession, gsrn: str, email: str, password: str) -> None:
         self._session, self._gsrn = session, gsrn
         self._email, self._password = email, password
-        self._token: str | None = None  # login (applications) token
-        self._data_token: str | None = None  # token for the measurement API
+        self._token: str | None = None  # bearer token (lives about a minute)
+        self._data_token: str | None = None  # token for the measurement API (about 2 h)
         self._customer_ids: list[str] = []
         self._gsrn_matched = True
+        self._csrf: str | None = None
+        self._has_session = False
+        # For diagnostics: how often the password is used, and the session cookie's lifetime.
+        self.password_logins = 0
+        self.session_renewals = 0
+        self.last_password_login: datetime | None = None
+        self.session_cookies: dict[str, dict[str, Any]] = {}
 
-    async def _login(self) -> None:
-        """Log in with email + password and fetch a Bearer token for the measurement API.
+    def _csrf_header(self) -> dict[str, str]:
+        """The site rotates the CSRF cookie (e.g. on login): always send the current one."""
+        cur = next((c.value for c in self._session.cookie_jar if c.key == "csrf_token"), None)
+        return {"x-csrf-token": cur or self._csrf or ""}
 
-        Flow read from the OmaNRG login page: CSRF cookie -> credentials login ->
-        pick user -> exchange session for a Bearer token.
-        """
+    async def _password_login(self) -> None:
+        """CSRF cookie, then email + password: starts a web session (HttpOnly cookie)."""
         s = self._session
+        t = ClientTimeout(total=30)
         step = "csrf"
         try:
-            async with s.get(f"{AUTH_BASE}/api/csrf-token", timeout=ClientTimeout(total=30)) as r:
+            async with s.get(f"{AUTH_BASE}/api/csrf-token", timeout=t) as r:
                 csrf = r.cookies["csrf_token"].value if "csrf_token" in r.cookies else None
                 await self._check_status(step, r)
             if not csrf:  # fall back to the session's cookie jar
@@ -91,28 +117,43 @@ class OmaNrgClient:
             if not csrf:
                 _LOGGER.warning("OmaNRG: no csrf_token cookie after GET /api/csrf-token")
                 raise ApiError("csrf: no csrf_token cookie in response")
-            first_csrf = csrf
-
-            def hdr() -> dict[str, str]:
-                """The site rotates the CSRF cookie (e.g. on login): always send the current one."""
-                cur = next((c.value for c in s.cookie_jar if c.key == "csrf_token"), None)
-                return {"x-csrf-token": cur or first_csrf}
-
-            t = ClientTimeout(total=30)
+            self._csrf = csrf
 
             step = "login"
             async with s.post(
                 f"{AUTH_BASE}/api/auth/login/credentials-authentication",
                 json={"email": self._email, "password": self._password},
-                headers=hdr(), timeout=t,
+                headers=self._csrf_header(), timeout=t,
             ) as r:
                 if r.status in (400, 401, 403):
                     _LOGGER.warning("OmaNRG login rejected (HTTP %s)", r.status)
-                    raise AuthError
+                    raise InvalidCredentials
                 await self._check_status(step, r)
+                cookies = {
+                    name: _cookie_info(m) for name, m in r.cookies.items() if name != "csrf_token"
+                }
+        except (ClientError, TimeoutError) as err:
+            _LOGGER.warning("OmaNRG login failed at step '%s': %s: %s", step, type(err).__name__, err)
+            raise ApiError(f"{step}: {type(err).__name__}") from err
+        self._has_session = True
+        self.password_logins += 1
+        self.last_password_login = datetime.now(UTC)
+        if cookies:
+            self.session_cookies = cookies
+        _LOGGER.debug("OmaNRG signed in with password; session cookies: %s", cookies)
 
-            step = "customerships"
-            async with s.get(f"{AUTH_BASE}/api/customerships", headers=hdr(), timeout=t) as r:
+    async def _session_bearer(self) -> None:
+        """Use the web session to pick the user and get a bearer token.
+
+        Raises SessionExpired if the session cookie is no longer accepted.
+        """
+        s = self._session
+        t = ClientTimeout(total=30)
+        step = "customerships"
+        try:
+            async with s.get(f"{AUTH_BASE}/api/customerships", headers=self._csrf_header(), timeout=t) as r:
+                if r.status in (401, 403):
+                    raise SessionExpired
                 await self._check_status(step, r)
                 body = await r.json(content_type=None)
             data = body.get("data") if isinstance(body, dict) else None
@@ -125,17 +166,43 @@ class OmaNrgClient:
                 )
                 raise ApiError("customerships: no user id")
 
-            step = "session token"
-            async with s.post(f"{AUTH_BASE}/api/auth/access/token/{user_id}/v2", json={}, headers=hdr(), timeout=t) as r:
-                await self._check_status(step, r)
-
-            step = "bearer token"
-            async with s.post(f"{AUTH_BASE}/api/auth/access/token/{user_id}/v2/bearer", json={}, headers=hdr(), timeout=t) as r:
-                await self._check_status(step, r)
-                self._token = (await r.json(content_type=None))["data"]["token"]
+            for step, path in (("session token", "v2"), ("bearer token", "v2/bearer")):
+                async with s.post(
+                    f"{AUTH_BASE}/api/auth/access/token/{user_id}/{path}",
+                    json={}, headers=self._csrf_header(), timeout=t,
+                ) as r:
+                    if r.status in (401, 403):
+                        raise SessionExpired
+                    await self._check_status(step, r)
+                    if path.endswith("bearer"):
+                        self._token = (await r.json(content_type=None))["data"]["token"]
         except (ClientError, TimeoutError, KeyError, TypeError, ValueError) as err:
             _LOGGER.warning("OmaNRG login failed at step '%s': %s: %s", step, type(err).__name__, err)
             raise ApiError(f"{step}: {type(err).__name__}") from err
+
+    async def _login(self) -> None:
+        """Full sign-in: password, then a bearer token from the new session."""
+        await self._password_login()
+        try:
+            await self._session_bearer()
+        except SessionExpired as err:
+            raise ApiError("session refused right after login") from err
+
+    async def _renew(self) -> None:
+        """Get a new data token, from the web session if it is still valid, else with the password."""
+        if self._has_session:
+            try:
+                await self._session_bearer()
+                await self._load_customer_data()
+            except (SessionExpired, AuthError):
+                _LOGGER.debug("OmaNRG web session ended: signing in with the password")
+                self._has_session = False
+            else:
+                self.session_renewals += 1
+                _LOGGER.debug("OmaNRG data token renewed from the web session")
+                return
+        await self._login()
+        await self._load_customer_data()
 
     @staticmethod
     async def _check_status(step: str, resp) -> None:
@@ -173,17 +240,17 @@ class OmaNrgClient:
         """
         expiry = _token_expiry(self._data_token)
         if expiry and datetime.now(UTC) >= expiry - REFRESH_MARGIN:
-            _LOGGER.debug("OmaNRG data token expires at %s: signing in again", expiry)
+            _LOGGER.debug("OmaNRG data token expires at %s: renewing", expiry)
             self._token = self._data_token = None
         for attempt in (1, 2):
             try:
-                if not self._token:
-                    await self._login()
                 fresh = not self._data_token
                 if fresh:
-                    await self._load_customer_data()
+                    await self._renew()
                 return await self._fetch_day(day, timestep, fresh)
-            except AuthError:  # token expired: log in again once
+            except InvalidCredentials:
+                raise  # wrong password: another try now would only count as a failed login
+            except AuthError:  # data token refused: renew once
                 self._token = self._data_token = None
                 if attempt == 2:
                     raise

@@ -58,6 +58,8 @@ class MockState:
     calls: Counter = field(default_factory=Counter)
     seen_auth_headers: list = field(default_factory=list)
     issued: set = field(default_factory=set)
+    sessions: set = field(default_factory=set)  # valid web-session cookie values
+    session_max_age: int = 86400
     data_tokens: set = field(default_factory=set)
 
 
@@ -91,14 +93,16 @@ def make_app(state: MockState) -> web.Application:
         if body.get("email") != DUMMY_EMAIL or body.get("password") != state.password:
             return web.json_response({"error": "invalid"}, status=401)
         resp = web.json_response({"ok": True})
-        resp.set_cookie("applications_token", "sess")
+        sess = "sess-" + secrets.token_hex(8)
+        state.sessions.add(sess)
+        resp.set_cookie("applications_token", sess, max_age=state.session_max_age, httponly=True)
         resp.set_cookie("csrf_token", secrets.token_hex(8))  # rotate like the real site
         return resp
 
     async def customerships(request):
         if r := injected(request):
             return r
-        if request.cookies.get("applications_token") != "sess":
+        if request.cookies.get("applications_token") not in state.sessions:
             return web.json_response({"message": "unauth"}, status=401)
         return web.json_response({"data": {"user": {"userId": USER_ID, "customerData": [{}]}}})
 

@@ -269,12 +269,14 @@ async def test_naive_timestamps_in_repeated_autumn_hour_collide(hass, mock_servi
 
 # ---------- auth ----------
 
-async def test_short_lived_token_relogs_every_day_fetch(hass, mock_service):
+async def test_expiring_data_token_renews_from_session(hass, mock_service):
     standard_data(mock_service)
     mock_service.data_token_ttl = 60  # under the 5 min refresh margin
     coord = await setup_entry(hass, make_entry())
     await coord.async_refresh()
-    assert mock_service.calls[LOGIN] == 4  # 2 refreshes x 2 days
+    assert mock_service.calls[LOGIN] == 1  # the password is used once
+    assert coord.client.session_renewals == 3  # every other data token came from the session
+    assert coord.client.password_logins == 1
 
 
 async def test_stale_data_token_relogs_once(hass, mock_service):
@@ -284,8 +286,34 @@ async def test_stale_data_token_relogs_once(hass, mock_service):
     mock_service.issued.clear()
     await coord.async_refresh()
     assert coord.last_update_success
-    assert mock_service.calls[LOGIN] == 2
+    assert mock_service.calls[LOGIN] == 1  # renewed from the web session, no password
+    assert coord.client.session_renewals == 1
     assert not hass.config_entries.flow.async_progress_by_handler("tampere_sahko")
+
+
+async def test_expired_session_falls_back_to_password(hass, mock_service):
+    standard_data(mock_service)
+    coord = await setup_entry(hass, make_entry())
+    mock_service.data_tokens.clear()
+    mock_service.sessions.clear()  # web session ended on the server
+    await coord.async_refresh()
+    assert coord.last_update_success
+    assert mock_service.calls[LOGIN] == 2
+    assert coord.client.password_logins == 2 and coord.client.session_renewals == 0
+
+
+async def test_session_cookie_lifetime_recorded_without_value(hass, mock_service):
+    standard_data(mock_service)
+    mock_service.session_max_age = 1209600  # 14 days
+    entry = make_entry()
+    coord = await setup_entry(hass, entry)
+    info = coord.client.session_cookies["applications_token"]
+    assert info == {"expires": None, "max_age": "1209600", "httponly": True}
+    from custom_components.tampere_sahko.diagnostics import async_get_config_entry_diagnostics
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["session_cookies"] == coord.client.session_cookies
+    assert diag["password_logins"] == 1
+    assert not any(v in repr(diag) for v in mock_service.sessions)
 
 
 async def test_password_changed_starts_reauth_and_stops_polling(hass, mock_service):
@@ -295,6 +323,7 @@ async def test_password_changed_starts_reauth_and_stops_polling(hass, mock_servi
     mock_service.password = "changed"
     mock_service.data_tokens.clear()
     mock_service.issued.clear()
+    mock_service.sessions.clear()
     logins = mock_service.calls[LOGIN]
     await coord.async_refresh()
     await hass.async_block_till_done()
@@ -302,11 +331,11 @@ async def test_password_changed_starts_reauth_and_stops_polling(hass, mock_servi
     assert any(f["context"]["source"] == SOURCE_REAUTH for f in flows)
     assert mock_service.calls[LOGIN] - logins == 1
     assert coord._unsub_refresh is None  # HA stops polling after an auth failure
-    # next poll with no token: two failed logins in one poll (login retried on AuthError)
+    # a rejected password is not retried within the same poll
     coord.client._token = coord.client._data_token = None
     logins = mock_service.calls[LOGIN]
     await coord.async_refresh()
-    assert mock_service.calls[LOGIN] - logins == 2
+    assert mock_service.calls[LOGIN] - logins == 1
 
 
 async def test_fresh_token_refused_is_not_reauth(hass, mock_service):
