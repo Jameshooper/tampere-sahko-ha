@@ -30,5 +30,29 @@
       "already_configured": "This metering point is already configured",
       "reauth_successful": "Signed in again"
     }
+  },
+  "entity": {
+    "sensor": {
+      "last_15min": {
+        "name": "Consumption (last 15 min)"
+      },
+      "today": {
+        "name": "Consumption today"
+      },
+      "yesterday": {
+        "name": "Consumption yesterday",
+        "state_attributes": {
+          "complete": {
+            "name": "Complete"
+          }
+        }
+      },
+      "latest_data": {
+        "name": "Latest data time"
+      },
+      "data_delay": {
+        "name": "Data delay"
+      }
+    }
   }
 }

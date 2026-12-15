@@ -1,28 +1,30 @@
 """Client for the mittaus.omanrg.fi (Tampere Sähkö) measurement API."""
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
-from typing import Any
-
 import asyncio
 import base64
 import json
 import logging
 import time
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, CookieJar
 
 from .const import API_BASE, AUTH_BASE
 
-
 _LOGGER = logging.getLogger(__name__)
 
 
-def new_session(hass) -> ClientSession:
-    """Own session with a real cookie jar (HA's shared session drops cookies)."""
+def new_session(hass, auto_cleanup: bool = True) -> ClientSession:
+    """Own session with a real cookie jar (HA's shared session drops cookies).
+
+    With auto_cleanup=False the caller must close() and detach() it.
+    """
     from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
-    return async_create_clientsession(hass, cookie_jar=CookieJar())
+    return async_create_clientsession(hass, cookie_jar=CookieJar(), auto_cleanup=auto_cleanup)
 
 
 SITE_HEADERS = {
@@ -34,17 +36,22 @@ SITE_HEADERS = {
 
 
 REFRESH_MARGIN = timedelta(minutes=5)
+HELSINKI = ZoneInfo("Europe/Helsinki")
+# A household connection can't use this much in 15 min; larger values are treated as bad data.
+MAX_KWH_PER_INTERVAL = 100.0
 
 
 def _token_expiry(token: str | None) -> datetime | None:
     """Expiry of a JWT, read from its own payload (no verification, no network)."""
+    if not token:
+        return None
     try:
         payload = token.split(".")[1]
         data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
         if "exp" in data:
-            return datetime.fromtimestamp(int(data["exp"]), tz=timezone.utc)
+            return datetime.fromtimestamp(int(data["exp"]), tz=UTC)
         if "valid_until_utc" in data:
-            return datetime.fromisoformat(data["valid_until_utc"]).replace(tzinfo=timezone.utc)
+            return datetime.fromisoformat(data["valid_until_utc"]).replace(tzinfo=UTC)
     except (AttributeError, IndexError, ValueError, TypeError, KeyError):
         pass
     return None
@@ -137,8 +144,14 @@ class OmaNrgClient:
                 text = (await resp.text())[:200]
             except Exception:  # noqa: BLE001
                 text = ""
-            _LOGGER.warning("OmaNRG %s failed: HTTP %s %s", step, resp.status, text)
+            _LOGGER.warning("OmaNRG %s failed: HTTP %s", step, resp.status)
+            _LOGGER.debug("OmaNRG %s response: %s", step, text)
             raise ApiError(f"{step}: HTTP {resp.status}")
+
+    @property
+    def has_token(self) -> bool:
+        """Whether a login token is held (for diagnostics; never exposes the token)."""
+        return self._token is not None
 
     async def async_validate(self) -> bool:
         """Log in and read the customer record only (no slow data request).
@@ -159,7 +172,7 @@ class OmaNrgClient:
         older days come back empty at PT15M but still have hourly values.
         """
         expiry = _token_expiry(self._data_token)
-        if expiry and datetime.now(timezone.utc) >= expiry - REFRESH_MARGIN:
+        if expiry and datetime.now(UTC) >= expiry - REFRESH_MARGIN:
             _LOGGER.debug("OmaNRG data token expires at %s: signing in again", expiry)
             self._token = self._data_token = None
         for attempt in (1, 2):
@@ -186,23 +199,22 @@ class OmaNrgClient:
             ) as resp:
                 if resp.status >= 400:
                     text = (await resp.text())[:200]
-                    _LOGGER.warning("OmaNRG customer data failed: HTTP %s %s", resp.status, text)
+                    _LOGGER.warning("OmaNRG customer data failed: HTTP %s", resp.status)
+                    _LOGGER.debug("OmaNRG customer data response: %s", text)
                     if resp.status in (401, 403):
                         raise AuthError
                     raise ApiError(f"customer data: HTTP {resp.status}")
                 body = await resp.json(content_type=None)
-        except (ClientError, TimeoutError) as err:
+        except (ClientError, TimeoutError, ValueError) as err:
             _LOGGER.warning("OmaNRG customer data error: %s: %s", type(err).__name__, err)
             raise ApiError(str(err)) from err
         try:
             self._data_token = body["token"]
             datas = body.get("customer_datas") or []
-            ids = [
-                d["customerid"] for d in datas
-                if self._gsrn in (d.get("gsrns") or [])
-                or any(m.get("gsrn") == self._gsrn for m in d.get("meteringpoints") or [])
-            ]
-            listed = any((d.get("gsrns") or d.get("meteringpoints")) for d in datas)
+            # "gsrns" lists the account's current metering points; "meteringpoints" also
+            # includes old ones (moved out), which the data endpoint refuses.
+            ids = [d["customerid"] for d in datas if self._gsrn in (d.get("gsrns") or [])]
+            listed = any(d.get("gsrns") for d in datas)
             self._gsrn_matched = bool(ids) or not listed
             ids = ids or [d["customerid"] for d in datas if d.get("customerid")]
         except (KeyError, TypeError, AttributeError) as err:
@@ -246,7 +258,8 @@ class OmaNrgClient:
                         continue
                     if resp.status >= 400:
                         text = (await resp.text())[:200]
-                        _LOGGER.warning("OmaNRG data request failed: HTTP %s %s", resp.status, text)
+                        _LOGGER.warning("OmaNRG data request failed: HTTP %s", resp.status)
+                        _LOGGER.debug("OmaNRG data response: %s", text)
                         if resp.status in (401, 403):
                             if fresh:
                                 # A brand-new token was refused: the login is fine, this
@@ -254,7 +267,11 @@ class OmaNrgClient:
                                 raise ApiError(f"data: HTTP {resp.status} for this GSRN")
                             raise AuthError
                         raise ApiError(f"data: HTTP {resp.status}")
-                    data = await resp.json(content_type=None)
+                    try:
+                        data = await resp.json(content_type=None)
+                    except ValueError as err:
+                        _LOGGER.warning("OmaNRG data for %s is not JSON", day)
+                        raise ApiError("data: response is not JSON") from err
                     took = time.monotonic() - started
                     (_LOGGER.warning if took > 20 else _LOGGER.debug)(
                         "OmaNRG data for %s took %.1fs", day, took
@@ -267,18 +284,32 @@ class OmaNrgClient:
                     continue
                 raise ApiError(str(err)) from err
 
-        out: list[tuple[datetime, float]] = []
-        for month in data.get("months", []):
+        if not isinstance(data, dict) or not isinstance(data.get("months", []), list):
+            _LOGGER.warning("OmaNRG data for %s has an unexpected shape", day)
+            raise ApiError("data: unexpected shape")
+        values: dict[datetime, float] = {}  # by interval start: a repeated interval keeps the last value
+        skipped = 0
+        for month in data.get("months") or []:
+            if not isinstance(month, dict):
+                continue
             for item in month.get("hourly_values") or []:
-                if item.get("v") is None:
+                if not isinstance(item, dict) or item.get("v") is None:
                     continue
-                ts = datetime.fromisoformat(item["t"].replace("Z", "+00:00"))
+                try:
+                    ts = datetime.fromisoformat(str(item["t"]).replace("Z", "+00:00"))
+                    kwh = float(item["v"]) / 1000
+                except (KeyError, TypeError, ValueError):
+                    skipped += 1
+                    continue
                 if ts.tzinfo is None:  # site treats naive values as Europe/Helsinki
-                    from zoneinfo import ZoneInfo
-
-                    ts = ts.replace(tzinfo=ZoneInfo("Europe/Helsinki"))
-                out.append((ts.astimezone(timezone.utc), float(item["v"]) / 1000))
-        out.sort()
+                    ts = ts.replace(tzinfo=HELSINKI)
+                if not 0 <= kwh <= MAX_KWH_PER_INTERVAL:
+                    skipped += 1
+                    continue
+                values[ts.astimezone(UTC)] = kwh
+        if skipped:
+            _LOGGER.warning("OmaNRG data for %s: skipped %d invalid values", day, skipped)
+        out = sorted(values.items())
         if not out:
             # Shape only (keys and counts), never values, to diagnose empty days.
             _LOGGER.debug(

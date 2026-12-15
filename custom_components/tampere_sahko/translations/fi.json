@@ -30,5 +30,29 @@
       "already_configured": "Tämä käyttöpaikka on jo määritetty",
       "reauth_successful": "Kirjauduttu uudelleen"
     }
+  },
+  "entity": {
+    "sensor": {
+      "last_15min": {
+        "name": "Kulutus (viimeiset 15 min)"
+      },
+      "today": {
+        "name": "Kulutus tänään"
+      },
+      "yesterday": {
+        "name": "Kulutus eilen",
+        "state_attributes": {
+          "complete": {
+            "name": "Valmis"
+          }
+        }
+      },
+      "latest_data": {
+        "name": "Viimeisin mittaustieto"
+      },
+      "data_delay": {
+        "name": "Tietojen viive"
+      }
+    }
   }
 }

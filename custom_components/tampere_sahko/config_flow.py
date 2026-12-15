@@ -31,7 +31,9 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def _check(self, gsrn: str, email: str, password: str) -> str | None:
         """Try a login and one day of data; return an error key or None."""
-        client = OmaNrgClient(new_session(self.hass), gsrn, email, password)
+        # A throwaway session per attempt, closed afterwards (no leak on repeated tries).
+        session = new_session(self.hass, auto_cleanup=False)
+        client = OmaNrgClient(session, gsrn, email, password)
         try:
             if not await client.async_validate():
                 return "gsrn_not_found"
@@ -39,9 +41,12 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return "invalid_auth"
         except ApiError:
             return "cannot_connect"
-        except Exception:  # noqa: BLE001
+        except Exception:
             _LOGGER.exception("Unexpected error during setup")
             return "unknown"
+        finally:
+            await session.close()
+            session.detach()
         return None
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None):

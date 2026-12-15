@@ -14,7 +14,7 @@ Sensors:
 |---|---|
 | Consumption (last 15 min) | kWh of the newest interval, with `interval_start` |
 | Consumption today | kWh read for today so far |
-| Consumption yesterday | kWh read for yesterday |
+| Consumption yesterday | kWh read for yesterday; attribute `complete` says whether every hour is in |
 | Latest data time | End of the newest interval |
 | Data delay | Minutes between now and the newest interval |
 
@@ -31,8 +31,10 @@ The email and password are stored in Home Assistant's config entry storage (`.st
 
 Languages: English, Finnish.
 
+Each refresh rewrites the statistics for today and yesterday, so hours that were still incomplete and values corrected by the service are picked up. Invalid values (negative, or over 100 kWh in 15 min) are skipped and logged.
+
 ## Troubleshooting
-Enable debug logging for the integration (Settings → Devices & services → Tampere Sähkö → Enable debug logging). Each refresh logs how many intervals each day returned.
+Enable debug logging for the integration (Settings → Devices & services → Tampere Sähkö → Enable debug logging). Each refresh logs how many intervals each day returned. **Download diagnostics** on the same page gives a report with the email, password, GSRN and tokens removed.
 
 ## Status
 The login flow and data endpoints were checked against the live service in December 2026.
