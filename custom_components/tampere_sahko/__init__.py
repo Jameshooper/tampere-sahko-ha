@@ -1,0 +1,100 @@
+"""Tampere Sähkö 15-minute consumption."""
+from __future__ import annotations
+
+import logging
+from datetime import timedelta
+
+from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder.models import StatisticData, StatisticMetaData
+from homeassistant.components.recorder.statistics import (
+    async_add_external_statistics,
+    get_last_statistics,
+)
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform, UnitOfEnergy
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.aiohttp_client import async_create_clientsession
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
+
+from .api import ApiError, AuthError, OmaNrgClient
+from .const import BACKFILL_DAYS, CONF_EMAIL, CONF_GSRN, CONF_PASSWORD, DOMAIN, SCAN_INTERVAL_MINUTES
+
+_LOGGER = logging.getLogger(__name__)
+PLATFORMS = [Platform.SENSOR]
+
+
+class ConsumptionCoordinator(DataUpdateCoordinator):
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        super().__init__(
+            hass, _LOGGER, name=DOMAIN,
+            update_interval=timedelta(minutes=SCAN_INTERVAL_MINUTES),
+        )
+        self.gsrn = entry.data[CONF_GSRN]
+        self.client = OmaNrgClient(
+            async_create_clientsession(hass),  # own cookie jar for the login session
+            self.gsrn, entry.data[CONF_EMAIL], entry.data[CONF_PASSWORD],
+        )
+        self.statistic_id = f"{DOMAIN}:consumption_{self.gsrn}"
+
+    async def _async_update_data(self):
+        today = dt_util.now().date()
+        points = []
+        try:
+            for i in range(BACKFILL_DAYS, -1, -1):
+                points += await self.client.async_day(today - timedelta(days=i))
+        except AuthError as err:
+            raise ConfigEntryAuthFailed from err
+        except ApiError as err:
+            raise UpdateFailed(err) from err
+        points = sorted(set(points))
+        if points:
+            await self._import_statistics(points)
+        return {"last": points[-1] if points else None}
+
+    async def _import_statistics(self, points) -> None:
+        """Import 15 min usage; statistics are hourly buckets, so keep a running sum."""
+        last = await get_instance(self.hass).async_add_executor_job(
+            get_last_statistics, self.hass, 1, self.statistic_id, True, {"sum"}
+        )
+        base_sum, base_start = 0.0, None
+        if last.get(self.statistic_id):
+            row = last[self.statistic_id][0]
+            base_sum = row["sum"] or 0.0
+            base_start = dt_util.utc_from_timestamp(row["start"])
+        # Hourly statistic rows (HA's minimum bucket); sensor keeps the 15 min value.
+        hours: dict = {}
+        for ts, kwh in points:
+            hours[ts.replace(minute=0, second=0, microsecond=0)] = hours.get(
+                ts.replace(minute=0, second=0, microsecond=0), 0.0) + kwh
+        stats, running = [], base_sum
+        for start in sorted(hours):
+            if base_start and start <= base_start:
+                continue
+            running += hours[start]
+            stats.append(StatisticData(start=start, state=hours[start], sum=running))
+        if stats:
+            async_add_external_statistics(
+                self.hass,
+                StatisticMetaData(
+                    has_mean=False, has_sum=True, name=f"Tampere Sähkö {self.gsrn}",
+                    source=DOMAIN, statistic_id=self.statistic_id,
+                    unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+                ),
+                stats,
+            )
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    coordinator = ConsumptionCoordinator(hass, entry)
+    await coordinator.async_config_entry_first_refresh()
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    if ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        hass.data[DOMAIN].pop(entry.entry_id)
+    return ok

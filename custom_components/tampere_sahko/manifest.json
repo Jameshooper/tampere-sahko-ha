@@ -1,0 +1,12 @@
+{
+  "domain": "tampere_sahko",
+  "name": "Tampere Sähkö (15 min consumption)",
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": ["recorder"],
+  "documentation": "https://github.com/Jameshooper/tampere-sahko-ha",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/Jameshooper/tampere-sahko-ha/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}
