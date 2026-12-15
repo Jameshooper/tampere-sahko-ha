@@ -17,8 +17,8 @@ class Last15Min(CoordinatorEntity, SensorEntity):
     _attr_name = "Consumption (last 15 min)"
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
-    # Per-interval value, not a running total.
-    _attr_state_class = SensorStateClass.MEASUREMENT
+    # Each value is the energy of one 15 min interval, so it "resets" at the start of every interval.
+    _attr_state_class = SensorStateClass.TOTAL
 
     def __init__(self, coordinator) -> None:
         super().__init__(coordinator)
@@ -28,6 +28,11 @@ class Last15Min(CoordinatorEntity, SensorEntity):
     def native_value(self):
         last = (self.coordinator.data or {}).get("last")
         return round(last[1], 4) if last else None
+
+    @property
+    def last_reset(self):
+        last = (self.coordinator.data or {}).get("last")
+        return last[0] if last else None
 
     @property
     def extra_state_attributes(self):
