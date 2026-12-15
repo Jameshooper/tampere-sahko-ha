@@ -51,14 +51,20 @@ class OmaNrgClient:
                 csrf = next((c.value for c in s.cookie_jar if c.key == "csrf_token"), None)
             if not csrf:
                 raise ApiError("csrf: no csrf_token cookie in response")
-            h = {"x-csrf-token": csrf}
+            first_csrf = csrf
+
+            def hdr() -> dict[str, str]:
+                """The site rotates the CSRF cookie (e.g. on login): always send the current one."""
+                cur = next((c.value for c in s.cookie_jar if c.key == "csrf_token"), None)
+                return {"x-csrf-token": cur or first_csrf}
+
             t = ClientTimeout(total=30)
 
             step = "login"
             async with s.post(
                 f"{AUTH_BASE}/api/auth/login/credentials-authentication",
                 json={"email": self._email, "password": self._password},
-                headers=h, timeout=t,
+                headers=hdr(), timeout=t,
             ) as r:
                 if r.status in (400, 401, 403):
                     _LOGGER.warning("OmaNRG login rejected (HTTP %s)", r.status)
@@ -66,7 +72,7 @@ class OmaNrgClient:
                 await self._check_status(step, r)
 
             step = "customerships"
-            async with s.get(f"{AUTH_BASE}/api/customerships", headers=h, timeout=t) as r:
+            async with s.get(f"{AUTH_BASE}/api/customerships", headers=hdr(), timeout=t) as r:
                 await self._check_status(step, r)
                 body = await r.json(content_type=None)
             data = body.get("data") if isinstance(body, dict) else None
@@ -80,11 +86,11 @@ class OmaNrgClient:
                 raise ApiError("customerships: no user id")
 
             step = "session token"
-            async with s.post(f"{AUTH_BASE}/api/auth/access/token/{user_id}/v2", json={}, headers=h, timeout=t) as r:
+            async with s.post(f"{AUTH_BASE}/api/auth/access/token/{user_id}/v2", json={}, headers=hdr(), timeout=t) as r:
                 await self._check_status(step, r)
 
             step = "bearer token"
-            async with s.post(f"{AUTH_BASE}/api/auth/access/token/{user_id}/v2/bearer", json={}, headers=h, timeout=t) as r:
+            async with s.post(f"{AUTH_BASE}/api/auth/access/token/{user_id}/v2/bearer", json={}, headers=hdr(), timeout=t) as r:
                 await self._check_status(step, r)
                 self._token = (await r.json(content_type=None))["data"]["token"]
         except (ClientError, TimeoutError, KeyError, TypeError, ValueError) as err:
