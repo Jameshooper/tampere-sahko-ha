@@ -23,6 +23,14 @@ def new_session(hass) -> ClientSession:
     return async_create_clientsession(hass, cookie_jar=CookieJar())
 
 
+SITE_HEADERS = {
+    "Origin": "https://mittaus.omanrg.fi",
+    "Referer": "https://mittaus.omanrg.fi/",
+    "Accept": "*/*",
+    "User-Agent": "Mozilla/5.0 (compatible; HomeAssistant tampere_sahko)",
+}
+
+
 class AuthError(Exception):
     """Token rejected."""
 
@@ -144,7 +152,7 @@ class OmaNrgClient:
         try:
             async with self._session.get(
                 f"{API_BASE}/customer_data_with_token",
-                headers={"authorization": f"Bearer {self._token}"},
+                headers={**SITE_HEADERS, "authorization": f"Bearer {self._token}"},
                 timeout=ClientTimeout(total=30),
             ) as resp:
                 if resp.status >= 400:
@@ -193,13 +201,15 @@ class OmaNrgClient:
                 async with self._session.get(
                     f"{API_BASE}/meter_reading_yh",
                     params=params,
-                    headers={"authorization": f"Bearer {self._data_token}"},
+                    headers={**SITE_HEADERS, "authorization": f"Bearer {self._data_token}"},
                     timeout=ClientTimeout(total=90),
                 ) as resp:
                     if resp.status in (502, 503, 504) and attempt < 2:
                         _LOGGER.warning(
-                            "OmaNRG data for %s: HTTP %s after %.0fs, retrying (%s/2)",
+                            "OmaNRG data for %s: HTTP %s after %.0fs, retrying (%s/2); "
+                            "customer ids sent: %d, GSRN matched: %s",
                             day, resp.status, time.monotonic() - started, attempt,
+                            len(self._customer_ids), self._gsrn_matched,
                         )
                         await asyncio.sleep(5 * attempt)
                         continue
