@@ -33,7 +33,9 @@ class OmaNrgClient:
     def __init__(self, session: ClientSession, gsrn: str, email: str, password: str) -> None:
         self._session, self._gsrn = session, gsrn
         self._email, self._password = email, password
-        self._token: str | None = None
+        self._token: str | None = None  # login (applications) token
+        self._data_token: str | None = None  # token for the measurement API
+        self._customer_ids: list[str] = []
 
     async def _login(self) -> None:
         """Log in with email + password and fetch a Bearer token for the measurement API.
@@ -110,18 +112,60 @@ class OmaNrgClient:
 
     async def async_day(self, day: date) -> list[tuple[datetime, float]]:
         """Return (interval start UTC, kWh) for one day at 15 min resolution."""
-        if not self._token:
-            await self._login()
+        for attempt in (1, 2):
+            try:
+                if not self._token:
+                    await self._login()
+                if not self._data_token:
+                    await self._load_customer_data()
+                return await self._fetch_day(day)
+            except AuthError:  # token expired: log in again once
+                self._token = self._data_token = None
+                if attempt == 2:
+                    raise
+        raise ApiError("unreachable")
+
+    async def _load_customer_data(self) -> None:
+        """Get the measurement-API token and customer ids, as the mittaus page does."""
         try:
-            return await self._fetch_day(day)
-        except AuthError:  # token expired: log in again once
-            await self._login()
-            return await self._fetch_day(day)
+            async with self._session.get(
+                f"{API_BASE}/customer_data_with_token",
+                headers={"authorization": f"Bearer {self._token}"},
+                timeout=ClientTimeout(total=30),
+            ) as resp:
+                if resp.status >= 400:
+                    text = (await resp.text())[:200]
+                    _LOGGER.warning("OmaNRG customer data failed: HTTP %s %s", resp.status, text)
+                    if resp.status in (401, 403):
+                        raise AuthError
+                    raise ApiError(f"customer data: HTTP {resp.status}")
+                body = await resp.json(content_type=None)
+        except (ClientError, TimeoutError) as err:
+            _LOGGER.warning("OmaNRG customer data error: %s: %s", type(err).__name__, err)
+            raise ApiError(str(err)) from err
+        try:
+            self._data_token = body["token"]
+            datas = body.get("customer_datas") or []
+            ids = [
+                d["customerid"] for d in datas
+                if self._gsrn in (d.get("gsrns") or [])
+                or any(m.get("gsrn") == self._gsrn for m in d.get("meteringpoints") or [])
+            ] or [d["customerid"] for d in datas if d.get("customerid")]
+        except (KeyError, TypeError, AttributeError) as err:
+            _LOGGER.warning(
+                "OmaNRG customer data has an unexpected shape; keys: %s",
+                sorted(body) if isinstance(body, dict) else type(body).__name__,
+            )
+            raise ApiError("customer data: unexpected shape") from err
+        if not ids:
+            _LOGGER.warning("OmaNRG customer data had no customer ids (GSRN not found?)")
+            raise ApiError("customer data: no customer ids")
+        self._customer_ids = ids
 
     async def _fetch_day(self, day: date) -> list[tuple[datetime, float]]:
         params = {
             "gsrn": self._gsrn,
-            "customer_ids": "",
+            "customer_ids": ",".join(self._customer_ids),
             "year": day.isoformat(),
             "timestep": "PT15M",
         }
@@ -129,7 +173,7 @@ class OmaNrgClient:
             async with self._session.get(
                 f"{API_BASE}/meter_reading_yh",
                 params=params,
-                headers={"authorization": f"Bearer {self._token}"},
+                headers={"authorization": f"Bearer {self._data_token}"},
                 timeout=ClientTimeout(total=60),
             ) as resp:
                 if resp.status >= 400:
