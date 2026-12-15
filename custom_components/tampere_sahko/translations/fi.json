@@ -1,0 +1,34 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Tampere Sähkö",
+        "description": "GSRN löytyy mittaus.omanrg.fi-sivun osoitteesta (gsrn=...). Käytä OmaNRG-palvelun sähköpostiosoitetta ja salasanaa. Ne tallennetaan Home Assistantiin, ja niitä käytetään vain OmaNRG-palveluun kirjautumiseen.",
+        "data": {
+          "gsrn": "GSRN (käyttöpaikan tunnus)",
+          "email": "Sähköposti",
+          "password": "Salasana"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Kirjaudu uudelleen",
+        "description": "Kirjautuminen OmaNRG-palveluun epäonnistui. Anna sähköpostiosoite ja salasana uudelleen.",
+        "data": {
+          "email": "Sähköposti",
+          "password": "Salasana"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Yhteyttä ei saatu",
+      "invalid_auth": "Kirjautuminen epäonnistui",
+      "unknown": "Odottamaton virhe",
+      "invalid_gsrn": "GSRN:n on oltava 18 numeroa",
+      "gsrn_not_found": "Tätä GSRN:ää ei löytynyt OmaNRG-tililtäsi"
+    },
+    "abort": {
+      "already_configured": "Tämä käyttöpaikka on jo määritetty",
+      "reauth_successful": "Kirjauduttu uudelleen"
+    }
+  }
+}
