@@ -1,10 +1,12 @@
 """Client for the mittaus.omanrg.fi (Tampere Sähkö) measurement API."""
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import asyncio
+import base64
+import json
 import logging
 import time
 
@@ -29,6 +31,23 @@ SITE_HEADERS = {
     "Accept": "*/*",
     "User-Agent": "Mozilla/5.0 (compatible; HomeAssistant tampere_sahko)",
 }
+
+
+REFRESH_MARGIN = timedelta(minutes=5)
+
+
+def _token_expiry(token: str | None) -> datetime | None:
+    """Expiry of a JWT, read from its own payload (no verification, no network)."""
+    try:
+        payload = token.split(".")[1]
+        data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        if "exp" in data:
+            return datetime.fromtimestamp(int(data["exp"]), tz=timezone.utc)
+        if "valid_until_utc" in data:
+            return datetime.fromisoformat(data["valid_until_utc"]).replace(tzinfo=timezone.utc)
+    except (AttributeError, IndexError, ValueError, TypeError, KeyError):
+        pass
+    return None
 
 
 class AuthError(Exception):
@@ -134,6 +153,10 @@ class OmaNrgClient:
 
     async def async_day(self, day: date) -> list[tuple[datetime, float]]:
         """Return (interval start UTC, kWh) for one day at 15 min resolution."""
+        expiry = _token_expiry(self._data_token)
+        if expiry and datetime.now(timezone.utc) >= expiry - REFRESH_MARGIN:
+            _LOGGER.debug("OmaNRG data token expires at %s: signing in again", expiry)
+            self._token = self._data_token = None
         for attempt in (1, 2):
             try:
                 if not self._token:
