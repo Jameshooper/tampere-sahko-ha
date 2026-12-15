@@ -50,6 +50,7 @@ class OmaNrgClient:
             if not csrf:  # fall back to the session's cookie jar
                 csrf = next((c.value for c in s.cookie_jar if c.key == "csrf_token"), None)
             if not csrf:
+                _LOGGER.warning("OmaNRG: no csrf_token cookie after GET /api/csrf-token")
                 raise ApiError("csrf: no csrf_token cookie in response")
             first_csrf = csrf
 
@@ -131,13 +132,17 @@ class OmaNrgClient:
                 headers={"authorization": f"Bearer {self._token}"},
                 timeout=ClientTimeout(total=60),
             ) as resp:
-                if resp.status in (401, 403):
-                    raise AuthError
-                if resp.status != 200:
-                    raise ApiError(f"HTTP {resp.status}")
+                if resp.status >= 400:
+                    text = (await resp.text())[:200]
+                    _LOGGER.warning("OmaNRG data request failed: HTTP %s %s", resp.status, text)
+                    if resp.status in (401, 403):
+                        raise AuthError
+                    raise ApiError(f"data: HTTP {resp.status}")
                 data: dict[str, Any] = await resp.json(content_type=None)
         except (ClientError, TimeoutError) as err:
+            _LOGGER.warning("OmaNRG data request error: %s: %s", type(err).__name__, err)
             raise ApiError(str(err)) from err
+        _LOGGER.debug("OmaNRG data for %s: top-level keys %s", day, sorted(data) if isinstance(data, dict) else type(data).__name__)
 
         out: list[tuple[datetime, float]] = []
         for month in data.get("months", []):
