@@ -59,7 +59,15 @@ class ConsumptionCoordinator(DataUpdateCoordinator):
         points = sorted(set(points))
         if points:
             await self._import_statistics(points)
-        return {"last": points[-1] if points else None}
+        today_kwh = sum(v for t, v in points if dt_util.as_local(t).date() == today)
+        yday = today - timedelta(days=1)
+        yday_kwh = sum(v for t, v in points if dt_util.as_local(t).date() == yday)
+        return {
+            "last": points[-1] if points else None,
+            "today": today_kwh,
+            "yesterday": yday_kwh,
+            "yesterday_complete": any(dt_util.as_local(t).date() == yday for t, _ in points),
+        }
 
     def _metadata(self) -> StatisticMetaData:
         return _metadata_for(self.gsrn, self.statistic_id)
