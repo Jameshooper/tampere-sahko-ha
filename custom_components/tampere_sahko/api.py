@@ -151,8 +151,13 @@ class OmaNrgClient:
         await self._load_customer_data()
         return self._gsrn_matched
 
-    async def async_day(self, day: date) -> list[tuple[datetime, float]]:
-        """Return (interval start UTC, kWh) for one day at 15 min resolution."""
+    async def async_day(self, day: date, timestep: str = "PT15M") -> list[tuple[datetime, float]]:
+        """Return (interval start UTC, kWh) for one day.
+
+        timestep PT15M gives 15 min values; PT1H gives hourly values. The service
+        only holds 15 min data from when the smart meter started reporting it, so
+        older days come back empty at PT15M but still have hourly values.
+        """
         expiry = _token_expiry(self._data_token)
         if expiry and datetime.now(timezone.utc) >= expiry - REFRESH_MARGIN:
             _LOGGER.debug("OmaNRG data token expires at %s: signing in again", expiry)
@@ -161,9 +166,10 @@ class OmaNrgClient:
             try:
                 if not self._token:
                     await self._login()
-                if not self._data_token:
+                fresh = not self._data_token
+                if fresh:
                     await self._load_customer_data()
-                return await self._fetch_day(day)
+                return await self._fetch_day(day, timestep, fresh)
             except AuthError:  # token expired: log in again once
                 self._token = self._data_token = None
                 if attempt == 2:
@@ -210,12 +216,14 @@ class OmaNrgClient:
             raise ApiError("customer data: no customer ids")
         self._customer_ids = ids
 
-    async def _fetch_day(self, day: date) -> list[tuple[datetime, float]]:
+    async def _fetch_day(
+        self, day: date, timestep: str = "PT15M", fresh: bool = False
+    ) -> list[tuple[datetime, float]]:
         params = {
             "gsrn": self._gsrn,
             "customer_ids": ",".join(self._customer_ids),
             "year": day.isoformat(),
-            "timestep": "PT15M",
+            "timestep": timestep,
         }
         data: dict[str, Any] = {}
         for attempt in (1, 2):
@@ -240,6 +248,10 @@ class OmaNrgClient:
                         text = (await resp.text())[:200]
                         _LOGGER.warning("OmaNRG data request failed: HTTP %s %s", resp.status, text)
                         if resp.status in (401, 403):
+                            if fresh:
+                                # A brand-new token was refused: the login is fine, this
+                                # GSRN is not readable (e.g. an old metering point).
+                                raise ApiError(f"data: HTTP {resp.status} for this GSRN")
                             raise AuthError
                         raise ApiError(f"data: HTTP {resp.status}")
                     data = await resp.json(content_type=None)

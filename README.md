@@ -9,5 +9,5 @@ Custom integration for Tampere Sähkö / Tampereen Sähköverkko metering data f
 ## Install
 Copy `custom_components/tampere_sahko` into your HA config (or add this repo to HACS as a custom repository), restart, then add **Tampere Sähkö** under Settings → Devices & services. Enter the GSRN and your OmaNRG email and password. The integration signs in itself and signs in again when the token expires. Strong (bank ID) login is not supported, only email + password.
 
-## Status: untested against the live service
-The login flow (`api.asiakas.omanrg.fi`: CSRF cookie, `credentials-authentication`, user type, `/v2/bearer`) and the data call (`/api/gen/meter_reading_yh?gsrn=…&year=YYYY-MM-DD&timestep=PT15M`) were read from the sites' JavaScript and never run with real credentials. Check the first refresh in the HA log; `custom_components.tampere_sahko` debug logging will show where it fails.
+## Status
+The login flow and data endpoints were checked against the live service (15 Dec 2026) from a logged-in browser session; the Home Assistant side has not been run yet. The service only holds 15 min data from when the smart meter started reporting it. For older days the integration falls back to hourly values (`PT1H`), so the Energy dashboard still gets them. Check the first refresh in the HA log; `custom_components.tampere_sahko` debug logging shows each step.

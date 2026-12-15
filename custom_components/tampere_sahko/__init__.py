@@ -44,11 +44,17 @@ class ConsumptionCoordinator(DataUpdateCoordinator):
 
     async def _async_update_data(self):
         today = dt_util.now().date()
-        points, failed = [], 0
+        points, hourly, failed = [], [], 0
         for i in range(0, BACKFILL_DAYS + 1):  # newest day first
             day = today - timedelta(days=i)
             try:
                 day_points = await self.client.async_day(day)
+                if not day_points and day < today:
+                    # No 15 min data for that day (e.g. before the smart meter started
+                    # reporting it): hourly values still fill the Energy dashboard.
+                    day_hours = await self.client.async_day(day, "PT1H")
+                    _LOGGER.debug("Day %s: no 15 min data, %d hourly values", day, len(day_hours))
+                    hourly += day_hours
                 points += day_points
                 _LOGGER.debug(
                     "Day %s: %d intervals, first=%s last=%s",
@@ -64,23 +70,25 @@ class ConsumptionCoordinator(DataUpdateCoordinator):
         if failed == BACKFILL_DAYS + 1:
             raise UpdateFailed("no day could be read")
         points = sorted(set(points))
-        _LOGGER.debug("Total %d intervals; today=%s", len(points), today)
-        if points:
-            await self._import_statistics(points)
-        today_kwh = sum(v for t, v in points if dt_util.as_local(t).date() == today)
+        hourly = sorted(set(hourly))
+        _LOGGER.debug("Total %d intervals, %d hourly; today=%s", len(points), len(hourly), today)
+        if points or hourly:
+            await self._import_statistics(points, hourly)
+        both = points + hourly
+        today_kwh = sum(v for t, v in both if dt_util.as_local(t).date() == today)
         yday = today - timedelta(days=1)
-        yday_kwh = sum(v for t, v in points if dt_util.as_local(t).date() == yday)
+        yday_kwh = sum(v for t, v in both if dt_util.as_local(t).date() == yday)
         return {
             "last": points[-1] if points else None,
             "today": today_kwh,
             "yesterday": yday_kwh,
-            "yesterday_complete": any(dt_util.as_local(t).date() == yday for t, _ in points),
+            "yesterday_complete": any(dt_util.as_local(t).date() == yday for t, _ in both),
         }
 
     def _metadata(self) -> StatisticMetaData:
         return _metadata_for(self.gsrn, self.statistic_id)
 
-    async def _import_statistics(self, points) -> None:
+    async def _import_statistics(self, points, hourly=()) -> None:
         """Import 15 min usage; statistics are hourly buckets, so keep a running sum."""
         last = await get_instance(self.hass).async_add_executor_job(
             get_last_statistics, self.hass, 1, self.statistic_id, True, {"sum"}
@@ -97,6 +105,10 @@ class ConsumptionCoordinator(DataUpdateCoordinator):
             h = ts.replace(minute=0, second=0, microsecond=0)
             hours[h] = hours.get(h, 0.0) + kwh
             counts[h] = counts.get(h, 0) + 1
+        for ts, kwh in hourly:  # whole-hour values from days without 15 min data
+            h = ts.replace(minute=0, second=0, microsecond=0)
+            if h not in hours:
+                hours[h], counts[h] = kwh, 4
         stats, running = [], base_sum
         for start in sorted(hours):
             if counts[start] < 4:  # hour not complete yet: import it on a later refresh
