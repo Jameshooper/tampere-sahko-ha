@@ -23,7 +23,8 @@
       "cannot_connect": "Cannot connect",
       "invalid_auth": "Login failed",
       "unknown": "Unexpected error",
-      "invalid_gsrn": "GSRN must be 18 digits"
+      "invalid_gsrn": "GSRN must be 18 digits",
+      "gsrn_not_found": "This GSRN was not found on your OmaNRG account"
     },
     "abort": {
       "already_configured": "This metering point is already configured",

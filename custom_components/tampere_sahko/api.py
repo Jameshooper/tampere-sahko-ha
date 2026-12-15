@@ -4,7 +4,9 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from typing import Any
 
+import asyncio
 import logging
+import time
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, CookieJar
 
@@ -36,6 +38,7 @@ class OmaNrgClient:
         self._token: str | None = None  # login (applications) token
         self._data_token: str | None = None  # token for the measurement API
         self._customer_ids: list[str] = []
+        self._gsrn_matched = True
 
     async def _login(self) -> None:
         """Log in with email + password and fetch a Bearer token for the measurement API.
@@ -110,6 +113,17 @@ class OmaNrgClient:
             _LOGGER.warning("OmaNRG %s failed: HTTP %s %s", step, resp.status, text)
             raise ApiError(f"{step}: HTTP {resp.status}")
 
+    async def async_validate(self) -> bool:
+        """Log in and read the customer record only (no slow data request).
+
+        Returns True if the GSRN appears in the customer record (or the record
+        lists no GSRNs to compare with).
+        """
+        self._token = self._data_token = None
+        await self._login()
+        await self._load_customer_data()
+        return self._gsrn_matched
+
     async def async_day(self, day: date) -> list[tuple[datetime, float]]:
         """Return (interval start UTC, kWh) for one day at 15 min resolution."""
         for attempt in (1, 2):
@@ -150,7 +164,10 @@ class OmaNrgClient:
                 d["customerid"] for d in datas
                 if self._gsrn in (d.get("gsrns") or [])
                 or any(m.get("gsrn") == self._gsrn for m in d.get("meteringpoints") or [])
-            ] or [d["customerid"] for d in datas if d.get("customerid")]
+            ]
+            listed = any((d.get("gsrns") or d.get("meteringpoints")) for d in datas)
+            self._gsrn_matched = bool(ids) or not listed
+            ids = ids or [d["customerid"] for d in datas if d.get("customerid")]
         except (KeyError, TypeError, AttributeError) as err:
             _LOGGER.warning(
                 "OmaNRG customer data has an unexpected shape; keys: %s",
@@ -169,24 +186,38 @@ class OmaNrgClient:
             "year": day.isoformat(),
             "timestep": "PT15M",
         }
-        try:
-            async with self._session.get(
-                f"{API_BASE}/meter_reading_yh",
-                params=params,
-                headers={"authorization": f"Bearer {self._data_token}"},
-                timeout=ClientTimeout(total=60),
-            ) as resp:
-                if resp.status >= 400:
-                    text = (await resp.text())[:200]
-                    _LOGGER.warning("OmaNRG data request failed: HTTP %s %s", resp.status, text)
-                    if resp.status in (401, 403):
-                        raise AuthError
-                    raise ApiError(f"data: HTTP {resp.status}")
-                data: dict[str, Any] = await resp.json(content_type=None)
-        except (ClientError, TimeoutError) as err:
-            _LOGGER.warning("OmaNRG data request error: %s: %s", type(err).__name__, err)
-            raise ApiError(str(err)) from err
-        _LOGGER.debug("OmaNRG data for %s: top-level keys %s", day, sorted(data) if isinstance(data, dict) else type(data).__name__)
+        data: dict[str, Any] = {}
+        for attempt in (1, 2, 3):
+            started = time.monotonic()
+            try:
+                async with self._session.get(
+                    f"{API_BASE}/meter_reading_yh",
+                    params=params,
+                    headers={"authorization": f"Bearer {self._data_token}"},
+                    timeout=ClientTimeout(total=90),
+                ) as resp:
+                    if resp.status in (502, 503, 504) and attempt < 3:
+                        _LOGGER.warning(
+                            "OmaNRG data for %s: HTTP %s after %.0fs, retrying (%s/3)",
+                            day, resp.status, time.monotonic() - started, attempt,
+                        )
+                        await asyncio.sleep(5 * attempt)
+                        continue
+                    if resp.status >= 400:
+                        text = (await resp.text())[:200]
+                        _LOGGER.warning("OmaNRG data request failed: HTTP %s %s", resp.status, text)
+                        if resp.status in (401, 403):
+                            raise AuthError
+                        raise ApiError(f"data: HTTP {resp.status}")
+                    data = await resp.json(content_type=None)
+                    _LOGGER.debug("OmaNRG data for %s took %.1fs", day, time.monotonic() - started)
+                    break
+            except (ClientError, TimeoutError) as err:
+                _LOGGER.warning("OmaNRG data request error: %s: %s", type(err).__name__, err)
+                if attempt < 3:
+                    await asyncio.sleep(5 * attempt)
+                    continue
+                raise ApiError(str(err)) from err
 
         out: list[tuple[datetime, float]] = []
         for month in data.get("months", []):

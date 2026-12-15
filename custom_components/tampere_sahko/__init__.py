@@ -39,14 +39,18 @@ class ConsumptionCoordinator(DataUpdateCoordinator):
 
     async def _async_update_data(self):
         today = dt_util.now().date()
-        points = []
-        try:
-            for i in range(BACKFILL_DAYS, -1, -1):
-                points += await self.client.async_day(today - timedelta(days=i))
-        except AuthError as err:
-            raise ConfigEntryAuthFailed from err
-        except ApiError as err:
-            raise UpdateFailed(err) from err
+        points, failed = [], 0
+        for i in range(BACKFILL_DAYS, -1, -1):
+            day = today - timedelta(days=i)
+            try:
+                points += await self.client.async_day(day)
+            except AuthError as err:
+                raise ConfigEntryAuthFailed from err
+            except ApiError as err:
+                failed += 1
+                _LOGGER.warning("Could not read %s: %s", day, err)
+        if failed == BACKFILL_DAYS + 1:
+            raise UpdateFailed("no day could be read")
         points = sorted(set(points))
         if points:
             await self._import_statistics(points)

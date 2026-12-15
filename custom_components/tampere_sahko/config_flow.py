@@ -13,7 +13,6 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
     TextSelectorType,
 )
-from homeassistant.util import dt as dt_util
 
 from .api import ApiError, AuthError, OmaNrgClient, new_session
 from .const import CONF_EMAIL, CONF_GSRN, CONF_PASSWORD, DOMAIN
@@ -34,7 +33,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Try a login and one day of data; return an error key or None."""
         client = OmaNrgClient(new_session(self.hass), gsrn, email, password)
         try:
-            await client.async_day(dt_util.now().date())
+            if not await client.async_validate():
+                return "gsrn_not_found"
         except AuthError:
             return "invalid_auth"
         except ApiError:
