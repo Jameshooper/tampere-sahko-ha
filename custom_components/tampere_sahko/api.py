@@ -267,4 +267,16 @@ class OmaNrgClient:
                     ts = ts.replace(tzinfo=ZoneInfo("Europe/Helsinki"))
                 out.append((ts.astimezone(timezone.utc), float(item["v"]) / 1000))
         out.sort()
+        if not out:
+            # Shape only (keys and counts), never values, to diagnose empty days.
+            _LOGGER.debug(
+                "OmaNRG data for %s had no usable values: keys=%s, months=%s",
+                day,
+                sorted(data) if isinstance(data, dict) else type(data).__name__,
+                [
+                    (m.get("month"), sorted(m), len(m.get("hourly_values") or []))
+                    for m in (data.get("months") or [])
+                    if isinstance(m, dict)
+                ] if isinstance(data, dict) else None,
+            )
         return out
