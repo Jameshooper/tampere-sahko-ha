@@ -6,6 +6,11 @@ from datetime import timedelta
 
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import StatisticData, StatisticMetaData
+
+try:  # newer HA requires mean_type (and unit_class)
+    from homeassistant.components.recorder.models import StatisticMeanType
+except ImportError:  # older HA
+    StatisticMeanType = None
 from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
     get_last_statistics,
@@ -56,6 +61,9 @@ class ConsumptionCoordinator(DataUpdateCoordinator):
             await self._import_statistics(points)
         return {"last": points[-1] if points else None}
 
+    def _metadata(self) -> StatisticMetaData:
+        return _metadata_for(self.gsrn, self.statistic_id)
+
     async def _import_statistics(self, points) -> None:
         """Import 15 min usage; statistics are hourly buckets, so keep a running sum."""
         last = await get_instance(self.hass).async_add_executor_job(
@@ -84,13 +92,21 @@ class ConsumptionCoordinator(DataUpdateCoordinator):
         if stats:
             async_add_external_statistics(
                 self.hass,
-                StatisticMetaData(
-                    has_mean=False, has_sum=True, name=f"Tampere Sähkö {self.gsrn}",
-                    source=DOMAIN, statistic_id=self.statistic_id,
-                    unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
-                ),
+                self._metadata(),
                 stats,
             )
+
+
+def _metadata_for(gsrn: str, statistic_id: str) -> StatisticMetaData:
+    meta = StatisticMetaData(
+        has_mean=False, has_sum=True, name=f"Tampere Sähkö {gsrn}",
+        source=DOMAIN, statistic_id=statistic_id,
+        unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+    )
+    if StatisticMeanType is not None:
+        meta["mean_type"] = StatisticMeanType.NONE
+        meta["unit_class"] = "energy"
+    return meta
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
