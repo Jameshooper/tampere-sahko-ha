@@ -65,11 +65,15 @@ class ConsumptionCoordinator(DataUpdateCoordinator):
             base_start = dt_util.utc_from_timestamp(row["start"])
         # Hourly statistic rows (HA's minimum bucket); sensor keeps the 15 min value.
         hours: dict = {}
+        counts: dict = {}
         for ts, kwh in points:
-            hours[ts.replace(minute=0, second=0, microsecond=0)] = hours.get(
-                ts.replace(minute=0, second=0, microsecond=0), 0.0) + kwh
+            h = ts.replace(minute=0, second=0, microsecond=0)
+            hours[h] = hours.get(h, 0.0) + kwh
+            counts[h] = counts.get(h, 0) + 1
         stats, running = [], base_sum
         for start in sorted(hours):
+            if counts[start] < 4:  # hour not complete yet: import it on a later refresh
+                continue
             if base_start and start <= base_start:
                 continue
             running += hours[start]

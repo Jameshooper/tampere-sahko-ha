@@ -4,10 +4,30 @@
       "user": {
         "title": "Tampere Sähkö",
         "description": "GSRN is in the mittaus.omanrg.fi link (gsrn=...). Use the email and password of your OmaNRG login. They are stored in Home Assistant and used only to sign in to OmaNRG.",
-        "data": {"gsrn": "GSRN", "email": "Email", "password": "Password"}
+        "data": {
+          "gsrn": "GSRN",
+          "email": "Email",
+          "password": "Password"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Sign in again",
+        "description": "The OmaNRG login failed. Enter your email and password again.",
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        }
       }
     },
-    "error": {"cannot_connect": "Cannot connect", "invalid_auth": "Login failed", "unknown": "Unexpected error"},
-    "abort": {"already_configured": "This metering point is already configured"}
+    "error": {
+      "cannot_connect": "Cannot connect",
+      "invalid_auth": "Login failed",
+      "unknown": "Unexpected error",
+      "invalid_gsrn": "GSRN must be 18 digits"
+    },
+    "abort": {
+      "already_configured": "This metering point is already configured",
+      "reauth_successful": "Signed in again"
+    }
   }
 }
