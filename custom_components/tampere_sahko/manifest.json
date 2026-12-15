@@ -1,10 +1,16 @@
 {
   "domain": "tampere_sahko",
   "name": "Tampere Sähkö (15 min consumption)",
+  "categories": [
+    "energy.meters_monitoring"
+  ],
   "codeowners": [
     "@Jameshooper"
   ],
   "config_flow": true,
+  "connectivity": [
+    "cloud"
+  ],
   "dependencies": [
     "recorder"
   ],

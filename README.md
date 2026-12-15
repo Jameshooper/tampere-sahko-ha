@@ -38,3 +38,12 @@ Enable debug logging for the integration (Settings → Devices & services → Ta
 
 ## Status
 The login flow and data endpoints were checked against the live service in December 2026.
+
+## Development
+Tests run against a local mock of the OmaNRG service with dummy data:
+```bash
+python3.13 -m venv .venv && . .venv/bin/activate
+pip install -r requirements_test.txt
+python -m pytest tests/
+```
+Security issues: see [SECURITY.md](SECURITY.md).
