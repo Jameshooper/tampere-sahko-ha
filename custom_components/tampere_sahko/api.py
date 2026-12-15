@@ -46,7 +46,7 @@ class OmaNrgClient:
         try:
             async with s.get(f"{AUTH_BASE}/api/csrf-token", timeout=ClientTimeout(total=30)) as r:
                 csrf = r.cookies["csrf_token"].value if "csrf_token" in r.cookies else None
-                self._check_status(step, r.status)
+                await self._check_status(step, r)
             if not csrf:  # fall back to the session's cookie jar
                 csrf = next((c.value for c in s.cookie_jar if c.key == "csrf_token"), None)
             if not csrf:
@@ -63,44 +63,43 @@ class OmaNrgClient:
                 if r.status in (400, 401, 403):
                     _LOGGER.warning("OmaNRG login rejected (HTTP %s)", r.status)
                     raise AuthError
-                self._check_status(step, r.status)
+                await self._check_status(step, r)
 
-            step = "user"
-            _LOGGER.debug("cookies after login: %s", sorted(c.key for c in s.cookie_jar))
-            async with s.get(f"{AUTH_BASE}/api/auth/user", headers=h, timeout=t) as r:
-                if r.status == 401:
-                    _LOGGER.warning(
-                        "OmaNRG /api/auth/user is 401 after a successful login; cookies held: %s",
-                        sorted(c.key for c in s.cookie_jar),
-                    )
-                self._check_status(step, r.status)
+            step = "customerships"
+            async with s.get(f"{AUTH_BASE}/api/customerships", headers=h, timeout=t) as r:
+                await self._check_status(step, r)
                 body = await r.json(content_type=None)
-            user = body.get("data") if isinstance(body, dict) else None
-            user_id = user.get("id") if isinstance(user, dict) else None
+            data = body.get("data") if isinstance(body, dict) else None
+            me = data.get("user") if isinstance(data, dict) else None
+            user_id = me.get("userId") if isinstance(me, dict) else None
             if not user_id:
                 _LOGGER.warning(
-                    "OmaNRG /api/auth/user had no user id; keys: %s",
-                    sorted(user) if isinstance(user, dict) else type(user).__name__,
+                    "OmaNRG /api/customerships had no data.user.userId; keys: %s",
+                    sorted(data) if isinstance(data, dict) else type(data).__name__,
                 )
-                raise ApiError("user: no id")
+                raise ApiError("customerships: no user id")
 
             step = "session token"
             async with s.post(f"{AUTH_BASE}/api/auth/access/token/{user_id}/v2", json={}, headers=h, timeout=t) as r:
-                self._check_status(step, r.status)
+                await self._check_status(step, r)
 
             step = "bearer token"
             async with s.post(f"{AUTH_BASE}/api/auth/access/token/{user_id}/v2/bearer", json={}, headers=h, timeout=t) as r:
-                self._check_status(step, r.status)
+                await self._check_status(step, r)
                 self._token = (await r.json(content_type=None))["data"]["token"]
         except (ClientError, TimeoutError, KeyError, TypeError, ValueError) as err:
             _LOGGER.warning("OmaNRG login failed at step '%s': %s: %s", step, type(err).__name__, err)
             raise ApiError(f"{step}: {type(err).__name__}") from err
 
     @staticmethod
-    def _check_status(step: str, status: int) -> None:
-        if status >= 400:
-            _LOGGER.warning("OmaNRG %s failed: HTTP %s", step, status)
-            raise ApiError(f"{step}: HTTP {status}")
+    async def _check_status(step: str, resp) -> None:
+        if resp.status >= 400:
+            try:
+                text = (await resp.text())[:200]
+            except Exception:  # noqa: BLE001
+                text = ""
+            _LOGGER.warning("OmaNRG %s failed: HTTP %s %s", step, resp.status, text)
+            raise ApiError(f"{step}: HTTP {resp.status}")
 
     async def async_day(self, day: date) -> list[tuple[datetime, float]]:
         """Return (interval start UTC, kWh) for one day at 15 min resolution."""
