@@ -65,17 +65,24 @@ class OmaNrgClient:
                     raise AuthError
                 self._check_status(step, r.status)
 
-            step = "user types"
-            async with s.get(f"{AUTH_BASE}/api/auth/login/available-user-types", headers=h, timeout=t) as r:
+            step = "user"
+            _LOGGER.debug("cookies after login: %s", sorted(c.key for c in s.cookie_jar))
+            async with s.get(f"{AUTH_BASE}/api/auth/user", headers=h, timeout=t) as r:
+                if r.status == 401:
+                    _LOGGER.warning(
+                        "OmaNRG /api/auth/user is 401 after a successful login; cookies held: %s",
+                        sorted(c.key for c in s.cookie_jar),
+                    )
                 self._check_status(step, r.status)
-                types = (await r.json(content_type=None)).get("data") or []
-            if not types:
-                raise ApiError("user types: none returned")
-            user_id = types[0]["userId"]
-
-            step = "select user"
-            async with s.post(f"{AUTH_BASE}/api/auth/login/user-type", json={"userId": user_id}, headers=h, timeout=t) as r:
-                self._check_status(step, r.status)
+                body = await r.json(content_type=None)
+            user = body.get("data") if isinstance(body, dict) else None
+            user_id = user.get("id") if isinstance(user, dict) else None
+            if not user_id:
+                _LOGGER.warning(
+                    "OmaNRG /api/auth/user had no user id; keys: %s",
+                    sorted(user) if isinstance(user, dict) else type(user).__name__,
+                )
+                raise ApiError("user: no id")
 
             step = "session token"
             async with s.post(f"{AUTH_BASE}/api/auth/access/token/{user_id}/v2", json={}, headers=h, timeout=t) as r:
