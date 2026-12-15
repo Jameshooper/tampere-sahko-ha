@@ -4,9 +4,21 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from typing import Any
 
-from aiohttp import ClientError, ClientSession
+import logging
+
+from aiohttp import ClientError, ClientSession, ClientTimeout, CookieJar
 
 from .const import API_BASE, AUTH_BASE
+
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def new_session(hass) -> ClientSession:
+    """Own session with a real cookie jar (HA's shared session drops cookies)."""
+    from homeassistant.helpers.aiohttp_client import async_create_clientsession
+
+    return async_create_clientsession(hass, cookie_jar=CookieJar())
 
 
 class AuthError(Exception):
@@ -30,39 +42,58 @@ class OmaNrgClient:
         pick user -> exchange session for a Bearer token.
         """
         s = self._session
+        step = "csrf"
         try:
-            async with s.get(f"{AUTH_BASE}/api/csrf-token", timeout=30):
-                pass
-            csrf = next(
-                (c.value for c in s.cookie_jar if c.key == "csrf_token"), None
-            )
+            async with s.get(f"{AUTH_BASE}/api/csrf-token", timeout=ClientTimeout(total=30)) as r:
+                csrf = r.cookies["csrf_token"].value if "csrf_token" in r.cookies else None
+                self._check_status(step, r.status)
+            if not csrf:  # fall back to the session's cookie jar
+                csrf = next((c.value for c in s.cookie_jar if c.key == "csrf_token"), None)
             if not csrf:
-                raise ApiError("no CSRF cookie")
+                raise ApiError("csrf: no csrf_token cookie in response")
             h = {"x-csrf-token": csrf}
+            t = ClientTimeout(total=30)
+
+            step = "login"
             async with s.post(
                 f"{AUTH_BASE}/api/auth/login/credentials-authentication",
                 json={"email": self._email, "password": self._password},
-                headers=h, timeout=30,
+                headers=h, timeout=t,
             ) as r:
                 if r.status in (400, 401, 403):
+                    _LOGGER.warning("OmaNRG login rejected (HTTP %s)", r.status)
                     raise AuthError
-                if r.status >= 400:
-                    raise ApiError(f"login HTTP {r.status}")
-            async with s.get(f"{AUTH_BASE}/api/auth/login/available-user-types", headers=h, timeout=30) as r:
+                self._check_status(step, r.status)
+
+            step = "user types"
+            async with s.get(f"{AUTH_BASE}/api/auth/login/available-user-types", headers=h, timeout=t) as r:
+                self._check_status(step, r.status)
                 types = (await r.json(content_type=None)).get("data") or []
             if not types:
-                raise ApiError("no user types")
+                raise ApiError("user types: none returned")
             user_id = types[0]["userId"]
-            async with s.post(f"{AUTH_BASE}/api/auth/login/user-type", json={"userId": user_id}, headers=h, timeout=30):
-                pass
-            async with s.post(f"{AUTH_BASE}/api/auth/access/token/{user_id}/v2", json={}, headers=h, timeout=30):
-                pass
-            async with s.post(f"{AUTH_BASE}/api/auth/access/token/{user_id}/v2/bearer", json={}, headers=h, timeout=30) as r:
-                if r.status != 200:
-                    raise ApiError(f"token HTTP {r.status}")
+
+            step = "select user"
+            async with s.post(f"{AUTH_BASE}/api/auth/login/user-type", json={"userId": user_id}, headers=h, timeout=t) as r:
+                self._check_status(step, r.status)
+
+            step = "session token"
+            async with s.post(f"{AUTH_BASE}/api/auth/access/token/{user_id}/v2", json={}, headers=h, timeout=t) as r:
+                self._check_status(step, r.status)
+
+            step = "bearer token"
+            async with s.post(f"{AUTH_BASE}/api/auth/access/token/{user_id}/v2/bearer", json={}, headers=h, timeout=t) as r:
+                self._check_status(step, r.status)
                 self._token = (await r.json(content_type=None))["data"]["token"]
-        except (ClientError, TimeoutError, KeyError) as err:
-            raise ApiError(str(err)) from err
+        except (ClientError, TimeoutError, KeyError, TypeError, ValueError) as err:
+            _LOGGER.warning("OmaNRG login failed at step '%s': %s: %s", step, type(err).__name__, err)
+            raise ApiError(f"{step}: {type(err).__name__}") from err
+
+    @staticmethod
+    def _check_status(step: str, status: int) -> None:
+        if status >= 400:
+            _LOGGER.warning("OmaNRG %s failed: HTTP %s", step, status)
+            raise ApiError(f"{step}: HTTP {status}")
 
     async def async_day(self, day: date) -> list[tuple[datetime, float]]:
         """Return (interval start UTC, kWh) for one day at 15 min resolution."""
@@ -86,7 +117,7 @@ class OmaNrgClient:
                 f"{API_BASE}/meter_reading_yh",
                 params=params,
                 headers={"authorization": f"Bearer {self._token}"},
-                timeout=60,
+                timeout=ClientTimeout(total=60),
             ) as resp:
                 if resp.status in (401, 403):
                     raise AuthError

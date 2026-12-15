@@ -14,11 +14,10 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform, UnitOfEnergy
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
-from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import ApiError, AuthError, OmaNrgClient
+from .api import ApiError, AuthError, OmaNrgClient, new_session
 from .const import BACKFILL_DAYS, CONF_EMAIL, CONF_GSRN, CONF_PASSWORD, DOMAIN, SCAN_INTERVAL_MINUTES
 
 _LOGGER = logging.getLogger(__name__)
@@ -33,7 +32,7 @@ class ConsumptionCoordinator(DataUpdateCoordinator):
         )
         self.gsrn = entry.data[CONF_GSRN]
         self.client = OmaNrgClient(
-            async_create_clientsession(hass),  # own cookie jar for the login session
+            new_session(hass),
             self.gsrn, entry.data[CONF_EMAIL], entry.data[CONF_PASSWORD],
         )
         self.statistic_id = f"{DOMAIN}:consumption_{self.gsrn}"

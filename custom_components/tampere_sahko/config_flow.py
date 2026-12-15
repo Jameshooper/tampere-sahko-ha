@@ -8,7 +8,6 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant import config_entries
-from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.selector import (
     TextSelector,
     TextSelectorConfig,
@@ -16,7 +15,7 @@ from homeassistant.helpers.selector import (
 )
 from homeassistant.util import dt as dt_util
 
-from .api import ApiError, AuthError, OmaNrgClient
+from .api import ApiError, AuthError, OmaNrgClient, new_session
 from .const import CONF_EMAIL, CONF_GSRN, CONF_PASSWORD, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -33,7 +32,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def _check(self, gsrn: str, email: str, password: str) -> str | None:
         """Try a login and one day of data; return an error key or None."""
-        client = OmaNrgClient(async_create_clientsession(self.hass), gsrn, email, password)
+        client = OmaNrgClient(new_session(self.hass), gsrn, email, password)
         try:
             await client.async_day(dt_util.now().date())
         except AuthError:
