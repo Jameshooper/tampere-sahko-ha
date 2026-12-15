@@ -187,7 +187,7 @@ class OmaNrgClient:
             "timestep": "PT15M",
         }
         data: dict[str, Any] = {}
-        for attempt in (1, 2, 3):
+        for attempt in (1, 2):
             started = time.monotonic()
             try:
                 async with self._session.get(
@@ -196,9 +196,9 @@ class OmaNrgClient:
                     headers={"authorization": f"Bearer {self._data_token}"},
                     timeout=ClientTimeout(total=90),
                 ) as resp:
-                    if resp.status in (502, 503, 504) and attempt < 3:
+                    if resp.status in (502, 503, 504) and attempt < 2:
                         _LOGGER.warning(
-                            "OmaNRG data for %s: HTTP %s after %.0fs, retrying (%s/3)",
+                            "OmaNRG data for %s: HTTP %s after %.0fs, retrying (%s/2)",
                             day, resp.status, time.monotonic() - started, attempt,
                         )
                         await asyncio.sleep(5 * attempt)
@@ -210,12 +210,15 @@ class OmaNrgClient:
                             raise AuthError
                         raise ApiError(f"data: HTTP {resp.status}")
                     data = await resp.json(content_type=None)
-                    _LOGGER.debug("OmaNRG data for %s took %.1fs", day, time.monotonic() - started)
+                    took = time.monotonic() - started
+                    (_LOGGER.warning if took > 20 else _LOGGER.debug)(
+                        "OmaNRG data for %s took %.1fs", day, took
+                    )
                     break
             except (ClientError, TimeoutError) as err:
                 _LOGGER.warning("OmaNRG data request error: %s: %s", type(err).__name__, err)
-                if attempt < 3:
-                    await asyncio.sleep(5 * attempt)
+                if attempt < 2:
+                    await asyncio.sleep(5)
                     continue
                 raise ApiError(str(err)) from err
 
