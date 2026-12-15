@@ -48,7 +48,14 @@ class ConsumptionCoordinator(DataUpdateCoordinator):
         for i in range(0, BACKFILL_DAYS + 1):  # newest day first
             day = today - timedelta(days=i)
             try:
-                points += await self.client.async_day(day)
+                day_points = await self.client.async_day(day)
+                points += day_points
+                _LOGGER.debug(
+                    "Day %s: %d intervals, first=%s last=%s",
+                    day, len(day_points),
+                    day_points[0][0] if day_points else None,
+                    day_points[-1][0] if day_points else None,
+                )
             except AuthError as err:
                 raise ConfigEntryAuthFailed from err
             except ApiError as err:
@@ -57,6 +64,7 @@ class ConsumptionCoordinator(DataUpdateCoordinator):
         if failed == BACKFILL_DAYS + 1:
             raise UpdateFailed("no day could be read")
         points = sorted(set(points))
+        _LOGGER.debug("Total %d intervals; today=%s", len(points), today)
         if points:
             await self._import_statistics(points)
         today_kwh = sum(v for t, v in points if dt_util.as_local(t).date() == today)
