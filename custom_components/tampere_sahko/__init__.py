@@ -27,6 +27,7 @@ from .const import (
     DOMAIN,
     SCAN_INTERVAL_MINUTES,
 )
+from .websocket import async_register_commands
 
 try:  # newer HA requires mean_type (and unit_class)
     from homeassistant.components.recorder.models import StatisticMeanType
@@ -137,6 +138,7 @@ class ConsumptionCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         yday = today - timedelta(days=1)
         return {
+            "points": points,
             "last": points[-1] if points else None,
             "today": day_total(today),
             "yesterday": day_total(yday),
@@ -195,6 +197,11 @@ def _metadata_for(gsrn: str, statistic_id: str) -> StatisticMetaData:
         meta["mean_type"] = StatisticMeanType.NONE
         meta["unit_class"] = "energy"
     return StatisticMetaData(**meta)  # type: ignore[typeddict-item]
+
+
+async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
+    async_register_commands(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: TampereSahkoConfigEntry) -> bool:
